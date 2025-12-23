@@ -1,0 +1,690 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>スマホ対応：シンプルデスマッチ</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <style>
+    html,body {
+      height:100%;
+      margin:0;
+      background:#111;
+      color:#eee;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif;
+      overscroll-behavior: none;
+    }
+    body { touch-action: none; } /* iOSの変なスクロール/拡大を抑制 */
+
+    #wrap { position: relative; width:100%; height:100%; overflow:hidden; }
+    #gameCanvas {
+      display:block;
+      background: linear-gradient(180deg,#0b0b0b,#151515);
+      margin:0 auto;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.6);
+      border-radius:8px;
+      touch-action:none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .ui {
+      position: absolute; left: 12px; top: 12px; z-index: 20;
+      background: rgba(0,0,0,0.35);
+      padding:10px 12px;
+      border-radius:10px;
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+    }
+    .ui div { margin:4px 0; font-size:14px; }
+    small.hint { color:#bbb; display:block; margin-top:6px; font-size:12px; }
+
+    #overlay {
+      position: absolute; inset:0;
+      display:flex; align-items:center; justify-content:center;
+      z-index:30; pointer-events:none;
+      padding: 16px;
+    }
+    #gameOver {
+      pointer-events:auto;
+      background: rgba(0,0,0,0.7);
+      color:#fff;
+      padding:24px;
+      border-radius:12px;
+      text-align:center;
+      box-shadow:0 10px 40px rgba(0,0,0,0.6);
+      width: min(420px, 92vw);
+    }
+    button {
+      appearance:none; border:0;
+      background:#2b8cff; color:white;
+      padding:12px 18px; border-radius:10px;
+      cursor:pointer; font-weight:700;
+      font-size: 15px;
+    }
+
+    #footer {
+      position: absolute; right:12px; top:12px;
+      background:rgba(0,0,0,0.35);
+      padding:8px 10px; border-radius:10px;
+      font-size:13px;
+      z-index: 20;
+    }
+
+    /* ==== Mobile Controls (Left Stick) ==== */
+    #mobileControls {
+      position: absolute;
+      left: 16px;
+      bottom: 18px;
+      z-index: 50;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #stickBase {
+      width: 128px;
+      height: 128px;
+      background: rgba(255,255,255,0.10);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 50%;
+      position: relative;
+      backdrop-filter: blur(2px);
+      -webkit-backdrop-filter: blur(2px);
+    }
+    #stick {
+      width: 54px;
+      height: 54px;
+      background: rgba(255,255,255,0.38);
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 50%;
+      position: absolute;
+      left: 37px;
+      top: 37px;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+    }
+
+    /* 右下に「射撃エリア」説明（小） */
+    #touchHint {
+      position: absolute;
+      right: 16px;
+      bottom: 20px;
+      z-index: 20;
+      background: rgba(0,0,0,0.25);
+      border: 1px solid rgba(255,255,255,0.08);
+      padding: 8px 10px;
+      border-radius: 10px;
+      font-size: 12px;
+      color: #cfcfcf;
+      max-width: 48vw;
+    }
+
+    /* スマホ時はHUD小さめ */
+    @media (max-width: 640px) {
+      .ui div { font-size: 13px; }
+      #footer { display:none; }
+      #stickBase { width: 120px; height:120px; }
+      #stick { left: 33px; top: 33px; }
+    }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="gameCanvas" width="900" height="600"></canvas>
+
+  <div class="ui" id="hud">
+    <div>HP: <span id="hp">100</span></div>
+    <div>Kills: <span id="kills">0</span></div>
+    <div>Enemies: <span id="enemiesCount">0</span></div>
+    <small class="hint" id="hintText">PC: WASD移動 • マウス照準 • 左クリック射撃 / スマホ: 左スティック移動 • 右側タップで照準&連射</small>
+  </div>
+
+  <div id="footer">シンプルデスマッチ — ブラウザゲーム</div>
+
+  <div id="touchHint">右側を押し続けると連射（指を動かして照準）</div>
+
+  <!-- Mobile Controls -->
+  <div id="mobileControls" aria-hidden="true">
+    <div id="stickBase">
+      <div id="stick"></div>
+    </div>
+  </div>
+
+  <div id="overlay" style="display:none">
+    <div id="gameOver">
+      <h2 id="gameOverTitle">Game Over</h2>
+      <p id="gameOverText">あなたは倒れた…</p>
+      <div style="margin-top:12px"><button id="restartBtn">リスタート</button></div>
+      <small class="hint" style="margin-top:10px; display:block;">※画面を再読み込みしてもOK</small>
+    </div>
+  </div>
+</div>
+
+<script>
+/*
+  Simple Deathmatch Game (Mobile Ready)
+  - PC: WASD, mouse aim, left click shoot
+  - Mobile: left virtual stick move, touch on right side to aim & auto-fire
+*/
+
+(() => {
+  // Canvas setup
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const wrap = document.getElementById('wrap');
+  let W = canvas.width, H = canvas.height;
+
+  function resizeCanvasFit() {
+    // keep aspect ratio but fit to window
+    const padX = 16;
+    const padY = 16;
+    const maxW = Math.min(window.innerWidth - padX*2, 1200);
+    const maxH = Math.min(window.innerHeight - padY*2, 900);
+    const aspect = W / H;
+    let newW = maxW;
+    let newH = Math.round(newW / aspect);
+    if (newH > maxH) { newH = maxH; newW = Math.round(newH * aspect); }
+    canvas.style.width = newW + 'px';
+    canvas.style.height = newH + 'px';
+  }
+  window.addEventListener('resize', resizeCanvasFit, { passive: true });
+  resizeCanvasFit();
+
+  // HUD elements
+  const hpEl = document.getElementById('hp');
+  const killsEl = document.getElementById('kills');
+  const enemiesCountEl = document.getElementById('enemiesCount');
+  const overlay = document.getElementById('overlay');
+  const restartBtn = document.getElementById('restartBtn');
+
+  // Detect touch device
+  const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+
+  // Input state
+  const keys = {};
+  const mouse = { x: W/2, y: H/2, down: false };
+
+  // --- PC keyboard/mouse ---
+  window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; });
+  window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+  canvas.addEventListener('mousemove', e => {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    mouse.x = (e.clientX - rect.left) * scaleX;
+    mouse.y = (e.clientY - rect.top) * scaleY;
+  });
+
+  canvas.addEventListener('mousedown', e => {
+    if (e.button === 0) mouse.down = true;
+  });
+  window.addEventListener('mouseup', e => {
+    if (e.button === 0) mouse.down = false;
+  });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  // ==== Mobile virtual stick ====
+  const stickBase = document.getElementById('stickBase');
+  const stick = document.getElementById('stick');
+  let touchMove = { x: 0, y: 0, active: false };
+  let stickTouchId = null;
+
+  function setStickVisual(nx, ny) {
+    // center is (37,37) for 54x54 knob on 128 base (roughly)
+    const baseRect = stickBase.getBoundingClientRect();
+    const baseSize = Math.min(baseRect.width, baseRect.height);
+    const center = (baseSize - 54) / 2;
+    stick.style.left = (center + nx * 32) + 'px';
+    stick.style.top  = (center + ny * 32) + 'px';
+  }
+
+  if (stickBase) {
+    stickBase.addEventListener('touchstart', e => {
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      stickTouchId = t.identifier;
+      touchMove.active = true;
+    }, { passive: false });
+
+    stickBase.addEventListener('touchmove', e => {
+      e.preventDefault();
+      const rect = stickBase.getBoundingClientRect();
+      let t = null;
+      for (const tt of e.touches) if (tt.identifier === stickTouchId) t = tt;
+      if (!t) return;
+
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top  + rect.height / 2;
+      const dx = t.clientX - cx;
+      const dy = t.clientY - cy;
+
+      const maxR = 42;
+      const d = Math.hypot(dx, dy);
+      const r = Math.min(maxR, d);
+      const ang = Math.atan2(dy, dx);
+
+      const nx = Math.cos(ang) * (r / maxR);
+      const ny = Math.sin(ang) * (r / maxR);
+
+      touchMove.x = nx;
+      touchMove.y = ny;
+      setStickVisual(nx, ny);
+    }, { passive: false });
+
+    stickBase.addEventListener('touchend', e => {
+      e.preventDefault();
+      // stick touch ended?
+      for (const tt of e.changedTouches) {
+        if (tt.identifier === stickTouchId) {
+          stickTouchId = null;
+          touchMove = { x: 0, y: 0, active: false };
+          setStickVisual(0, 0);
+        }
+      }
+    }, { passive: false });
+
+    stickBase.addEventListener('touchcancel', e => {
+      e.preventDefault();
+      stickTouchId = null;
+      touchMove = { x: 0, y: 0, active: false };
+      setStickVisual(0, 0);
+    }, { passive: false });
+  }
+
+  // ==== Mobile aim/shoot touch on canvas (right side only) ====
+  let aimTouchId = null;
+
+  function setMouseFromTouch(t) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    mouse.x = (t.clientX - rect.left) * scaleX;
+    mouse.y = (t.clientY - rect.top) * scaleY;
+  }
+
+  function isRightSideTouch(t) {
+    // 画面左45%はスティック操作領域とみなし、右側で射撃
+    return t.clientX > window.innerWidth * 0.45;
+  }
+
+  canvas.addEventListener('touchstart', e => {
+    e.preventDefault();
+    // 右側タッチのみ射撃に割り当て（スティックと干渉しにくくする）
+    for (const t of e.changedTouches) {
+      if (aimTouchId === null && isRightSideTouch(t)) {
+        aimTouchId = t.identifier;
+        setMouseFromTouch(t);
+        mouse.down = true;
+        break;
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('touchmove', e => {
+    e.preventDefault();
+    if (aimTouchId === null) return;
+    for (const t of e.touches) {
+      if (t.identifier === aimTouchId) {
+        setMouseFromTouch(t);
+        break;
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('touchend', e => {
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      if (t.identifier === aimTouchId) {
+        aimTouchId = null;
+        mouse.down = false;
+        break;
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('touchcancel', e => {
+    e.preventDefault();
+    aimTouchId = null;
+    mouse.down = false;
+  }, { passive: false });
+
+  // Game state
+  let player, bullets, enemies, lastTime, spawnTimer, kills, gameRunning;
+  const settings = {
+    playerSpeed: 180, // px/sec
+    bulletSpeed: 520,
+    bulletCooldown: 0.16,
+    enemySpeed: 85,
+    enemySpawnInterval: 2.0, // seconds
+    maxEnemies: 12,
+    playerMaxHP: 100,
+    enemyDamage: 20,
+    enemyRadius: 16,
+    playerRadius: 14
+  };
+
+  function resetGame() {
+    player = {
+      x: W/2, y: H/2,
+      vx: 0, vy: 0,
+      hp: settings.playerMaxHP,
+      fireTimer: 0
+    };
+    bullets = [];
+    enemies = [];
+    lastTime = performance.now();
+    spawnTimer = 0;
+    kills = 0;
+    gameRunning = true;
+    overlay.style.display = 'none';
+    updateHUD();
+    for (let i=0;i<3;i++) spawnEnemy(true);
+  }
+
+  function spawnEnemy(initial=false) {
+    if (enemies.length >= settings.maxEnemies) return;
+    const edge = Math.floor(Math.random()*4);
+    let x,y;
+    const margin = 30;
+    if (edge === 0) { x = Math.random()*W; y = -margin; }
+    else if (edge === 1) { x = W + margin; y = Math.random()*H; }
+    else if (edge === 2) { x = Math.random()*W; y = H + margin; }
+    else { x = -margin; y = Math.random()*H; }
+
+    enemies.push({
+      x, y,
+      r: settings.enemyRadius,
+      hp: 30 + (initial?0: Math.floor(Math.random()*40)),
+      speed: settings.enemySpeed + (Math.random()*30),
+      id: Math.random().toString(36).slice(2,9)
+    });
+    updateHUD();
+  }
+
+  function updateHUD() {
+    hpEl.textContent = Math.max(0, Math.floor(player.hp));
+    killsEl.textContent = kills;
+    enemiesCountEl.textContent = enemies.length;
+  }
+
+  function spawnBullet(px, py, angle) {
+    bullets.push({
+      x: px, y: py,
+      vx: Math.cos(angle)*settings.bulletSpeed,
+      vy: Math.sin(angle)*settings.bulletSpeed,
+      life: 1.8
+    });
+  }
+
+  function gameOver() {
+    gameRunning = false;
+    overlay.style.display = 'flex';
+    document.getElementById('gameOverTitle').textContent = 'GAME OVER';
+    document.getElementById('gameOverText').textContent = `キル数: ${kills}`;
+  }
+
+  // main loop
+  function loop(now) {
+    const dt = Math.min(0.04, (now - lastTime)/1000);
+    lastTime = now;
+    if (gameRunning) {
+      update(dt);
+      render();
+      requestAnimationFrame(loop);
+    }
+  }
+
+  function update(dt) {
+    // Player movement
+    let ax = 0, ay = 0;
+
+    // PC keys
+    if (keys['w'] || keys['arrowup']) ay -= 1;
+    if (keys['s'] || keys['arrowdown']) ay += 1;
+    if (keys['a'] || keys['arrowleft']) ax -= 1;
+    if (keys['d'] || keys['arrowright']) ax += 1;
+
+    // Mobile stick overrides (if active)
+    if (touchMove.active) {
+      ax = touchMove.x;
+      ay = touchMove.y;
+    }
+
+    const mag = Math.hypot(ax, ay) || 1;
+    player.vx = (ax/mag) * settings.playerSpeed;
+    player.vy = (ay/mag) * settings.playerSpeed;
+    player.x += player.vx * dt;
+    player.y += player.vy * dt;
+
+    // clamp
+    const margin = 4 + settings.playerRadius;
+    player.x = Math.max(margin, Math.min(W - margin, player.x));
+    player.y = Math.max(margin, Math.min(H - margin, player.y));
+
+    // Shooting (mouse.down works for PC and Mobile)
+    player.fireTimer -= dt;
+    if (mouse.down && player.fireTimer <= 0) {
+      const angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+      spawnBullet(
+        player.x + Math.cos(angle)*(settings.playerRadius+6),
+        player.y + Math.sin(angle)*(settings.playerRadius+6),
+        angle
+      );
+      player.fireTimer = settings.bulletCooldown;
+    }
+
+    // Bullets update
+    for (let i=bullets.length-1;i>=0;i--) {
+      const b = bullets[i];
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.life -= dt;
+      if (b.life <= 0 || b.x < -20 || b.x > W+20 || b.y < -20 || b.y > H+20) {
+        bullets.splice(i,1);
+        continue;
+      }
+      // bullet hits enemy
+      for (let j=enemies.length-1;j>=0;j--) {
+        const e = enemies[j];
+        const dx = b.x - e.x, dy = b.y - e.y;
+        if (dx*dx + dy*dy <= e.r*e.r) {
+          e.hp -= 25;
+          bullets.splice(i,1);
+          if (e.hp <= 0) {
+            enemies.splice(j,1);
+            kills++;
+            player.hp = Math.min(settings.playerMaxHP, player.hp + 8);
+            updateHUD();
+          }
+          break;
+        }
+      }
+    }
+
+    // Enemies update
+    for (let i=enemies.length-1;i>=0;i--) {
+      const e = enemies[i];
+      const dx = player.x - e.x, dy = player.y - e.y;
+      const dist = Math.hypot(dx,dy) || 1;
+      const nx = dx / dist, ny = dy / dist;
+      e.x += nx * e.speed * dt;
+      e.y += ny * e.speed * dt;
+
+      // small wander
+      e.x += (Math.sin(performance.now()/800 + i) * 0.3);
+
+      // collision with player
+      const minDist = e.r + settings.playerRadius;
+      if ((player.x - e.x)**2 + (player.y - e.y)**2 <= minDist*minDist) {
+        player.hp -= settings.enemyDamage * dt;
+        const kb = 40;
+        player.x -= nx * kb * dt;
+        player.y -= ny * kb * dt;
+
+        if (player.hp <= 0) {
+          player.hp = 0;
+          updateHUD();
+          gameOver();
+          return;
+        }
+      }
+    }
+
+    // spawn enemies over time
+    spawnTimer += dt;
+    const spawnInterval = Math.max(0.8, settings.enemySpawnInterval - Math.min(1.2, kills*0.08));
+    if (spawnTimer >= spawnInterval) {
+      spawnTimer = 0;
+      const n = Math.random() < 0.12 ? 2 : 1;
+      for (let i=0;i<n;i++) spawnEnemy();
+    }
+
+    updateHUD();
+  }
+
+  function render() {
+    ctx.clearRect(0,0,W,H);
+
+    // background
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0, '#0b0b0b');
+    g.addColorStop(1, '#101010');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+
+    // grid
+    ctx.save();
+    ctx.globalAlpha = 0.04;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1;
+    const grid = 45;
+    for (let x=0;x<W;x+=grid) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+    for (let y=0;y<H;y+=grid) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+    ctx.restore();
+
+    // bullets
+    for (const b of bullets) {
+      ctx.beginPath();
+      ctx.fillStyle = '#ffd280';
+      ctx.arc(b.x, b.y, 4, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    // enemies
+    for (const e of enemies) {
+      ctx.beginPath();
+      ctx.fillStyle = '#ff5c5c';
+      ctx.arc(e.x, e.y, e.r, 0, Math.PI*2);
+      ctx.fill();
+
+      const hpW = e.r*2;
+      const hpPct = Math.max(0, e.hp) / 80;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(e.x - e.r, e.y - e.r - 10, hpW, 5);
+      ctx.fillStyle = '#00ff44';
+      ctx.fillRect(e.x - e.r + 1, e.y - e.r - 9, (hpW-2) * Math.min(1, hpPct), 3);
+    }
+
+    // player shadow
+    ctx.beginPath();
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.ellipse(player.x, player.y + 6, settings.playerRadius+6, 6, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // player
+    ctx.beginPath();
+    ctx.fillStyle = '#65ff9d';
+    ctx.arc(player.x, player.y, settings.playerRadius, 0, Math.PI*2);
+    ctx.fill();
+
+    // gun direction
+    const angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.fillStyle = '#2b2b2b';
+    ctx.moveTo(10, -6);
+    ctx.lineTo(26, -4);
+    ctx.lineTo(26, 4);
+    ctx.lineTo(10, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // reticle
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 1;
+    ctx.arc(mouse.x, mouse.y, 8, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(mouse.x-12, mouse.y); ctx.lineTo(mouse.x+12, mouse.y);
+    ctx.moveTo(mouse.x, mouse.y-12); ctx.lineTo(mouse.x, mouse.y+12);
+    ctx.stroke();
+
+    // small panels
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(W-260, 10, 250, 36);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(10, H-64, 220, 52);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = '14px system-ui, sans-serif';
+    ctx.fillText(`Kills: ${kills}`, 18, H-38);
+
+    // minimap
+    ctx.save();
+    const mmX = W - 120, mmY = 18, mmW = 100, mmH = 40;
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(mmX-6, mmY-6, mmW+12, mmH+12);
+    ctx.fillStyle = '#444';
+    ctx.fillRect(mmX, mmY, mmW, mmH);
+
+    ctx.fillStyle = '#55ff99';
+    const px = mmX + (player.x / W) * mmW;
+    const py = mmY + (player.y / H) * mmH;
+    ctx.fillRect(px-2, py-2, 4, 4);
+
+    ctx.fillStyle = '#ff8a8a';
+    for (const e of enemies) {
+      const ex = mmX + (e.x / W) * mmW;
+      const ey = mmY + (e.y / H) * mmH;
+      ctx.fillRect(ex-1.5, ey-1.5, 3, 3);
+    }
+    ctx.restore();
+  }
+
+  // start
+  resetGame();
+  requestAnimationFrame(loop);
+
+  // restart
+  restartBtn.addEventListener('click', () => {
+    resetGame();
+    lastTime = performance.now();
+    requestAnimationFrame(loop);
+  });
+
+  canvas.style.cursor = 'crosshair';
+
+  // fun keys on PC
+  window.addEventListener('keydown', e => {
+    if (e.key === 'r') { resetGame(); }
+    if (e.key === 'k') { kills += 1; updateHUD(); }
+  });
+
+  // Ensure logical size stable
+  (function setLogicalSize() {
+    canvas.width = W;
+    canvas.height = H;
+  })();
+
+  // Touch UI visibility tweaks
+  if (!isTouch) {
+    document.getElementById('mobileControls').style.display = 'none';
+    document.getElementById('touchHint').style.display = 'none';
+  }
+})();
+</script>
+</body>
+</html>
